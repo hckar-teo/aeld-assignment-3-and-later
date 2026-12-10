@@ -2,129 +2,102 @@
 # Script outline to install and build kernel.
 # Author: Siddhant Jajoo.
 
-# this script must be executed in directly in the finder-app directory.
 
-set -e
-set -u
+set -euo pipefail
 
-OUTDIR=/tmp/aeld
-# to me the original link did not work on the VM, so I changed it to https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
-# KERNEL_REPO=git://git.kernel.org/pub/scm/linux/kernel/git/stable/linux-stable.git
-KERNEL_REPO=https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux-stable.git
+if [ "$#" -gt 1 ]; then
+	echo "Usage: $0 [outdir]" >&2
+	exit 1
+fi
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
+OUTDIR=${1:-/tmp/aeld}
+
+if ! mkdir -p "$OUTDIR"; then
+	echo "Unable to create output directory: $OUTDIR" >&2
+	exit 1
+fi
+OUTDIR=$(cd -- "$OUTDIR" && pwd)
+
+KERNEL_REPO=https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
 KERNEL_VERSION=v5.15.163
+KERNEL_DIR="$OUTDIR/linux-stable"
 BUSYBOX_VERSION=1_33_1
-FINDER_APP_DIR=$(realpath $(dirname $0))
+BUSYBOX_DIR="$OUTDIR/busybox"
 ARCH=arm64
 CROSS_COMPILE=aarch64-none-linux-gnu-
-# to be used in the later steps of the process.
-CURRENT_DIR=$(pwd)
+ROOTFS="$OUTDIR/rootfs"
 
-if [ $# -lt 1 ]
-then
-	echo "Using default directory ${OUTDIR} for output"
-else
-	OUTDIR=$1
-	echo "Using passed directory ${OUTDIR} for output"
+if [ ! -d "$KERNEL_DIR/.git" ]; then
+	echo "Cloning Linux $KERNEL_VERSION into $KERNEL_DIR"
+	git clone --depth 1 --single-branch --branch "$KERNEL_VERSION" \
+		"$KERNEL_REPO" "$KERNEL_DIR"
 fi
 
-mkdir -p ${OUTDIR}
-
-cd "$OUTDIR"
-if [ ! -d "${OUTDIR}/linux-stable" ]; then
-    #Clone only if the repository does not exist.
-	echo "CLONING GIT LINUX STABLE VERSION ${KERNEL_VERSION} IN ${OUTDIR}"
-	git clone ${KERNEL_REPO} --depth 1 --single-branch --branch ${KERNEL_VERSION}
+if ! git -C "$KERNEL_DIR" rev-parse --verify "refs/tags/$KERNEL_VERSION" >/dev/null 2>&1; then
+	git -C "$KERNEL_DIR" fetch --depth 1 origin \
+		"refs/tags/$KERNEL_VERSION:refs/tags/$KERNEL_VERSION"
 fi
-if [ ! -e ${OUTDIR}/linux-stable/arch/${ARCH}/boot/Image ]; then
-    cd linux-stable
-    echo "Checking out version ${KERNEL_VERSION}"
-    git checkout ${KERNEL_VERSION}
+git -C "$KERNEL_DIR" checkout --detach "$KERNEL_VERSION"
 
-    # TODO: Add your kernel build steps here
-    make ARCH=${ARCH} CROSS_COMPILE=${CROSS_COMPILE} mrproper
-    make ARCH=${ARCH} CROSS_COMPILE=${CROSS_COMPILE} defconfig
-    make ARCH=${ARCH} CROSS_COMPILE=${CROSS_COMPILE} all -j$(nproc)
-    make ARCH=${ARCH} CROSS_COMPILE=${CROSS_COMPILE} modules
-    make ARCH=${ARCH} CROSS_COMPILE=${CROSS_COMPILE} dtbs
+if [ ! -f "$KERNEL_DIR/arch/$ARCH/boot/Image" ]; then
+	make -C "$KERNEL_DIR" ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE" mrproper
+	make -C "$KERNEL_DIR" ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE" defconfig
+	make -C "$KERNEL_DIR" -j"$(nproc)" ARCH="$ARCH" \
+		CROSS_COMPILE="$CROSS_COMPILE" Image
 fi
+cp "$KERNEL_DIR/arch/$ARCH/boot/Image" "$OUTDIR/Image"
 
-echo "Adding the Image in outdir"
-cp ${OUTDIR}/linux-stable/arch/${ARCH}/boot/Image ${OUTDIR}/
-
-echo "Creating the staging directory for the root filesystem"
-cd "$OUTDIR"
-if [ -d "${OUTDIR}/rootfs" ]
-then
-	echo "Deleting rootfs directory at ${OUTDIR}/rootfs and starting over"
-    sudo rm  -rf ${OUTDIR}/rootfs
+if [ -d "$ROOTFS" ]; then
+	sudo rm -rf -- "$ROOTFS"
 fi
 
 # TODO: Create necessary base directories
-mkdir -p ${OUTDIR}/rootfs
-cd ${OUTDIR}/rootfs
-mkdir -p bin dev etc home lib lib64 proc sbin sys tmp usr var
-mkdir -p usr/bin usr/lib usr/sbin
-mkdir -p var/log
+mkdir -p "$ROOTFS"/{bin,dev,etc,home,lib,lib64,proc,sbin,sys,tmp,usr,var}
+mkdir -p "$ROOTFS"/usr/{bin,lib,sbin} "$ROOTFS/var/log"
 
-cd "$OUTDIR"
-if [ ! -d "${OUTDIR}/busybox" ]
-then
-git clone https://git.busybox.net/busybox/ # again the original link did not work for me
-    cd busybox
-    git checkout ${BUSYBOX_VERSION}
-    # TODO:  Configure busybox
-else
-    cd busybox
+if [ ! -d "$BUSYBOX_DIR/.git" ]; then
+	echo "Cloning BusyBox $BUSYBOX_VERSION into $BUSYBOX_DIR"
+	git clone --depth 1 --single-branch --branch "$BUSYBOX_VERSION" \
+		https://git.busybox.net/busybox/ "$BUSYBOX_DIR"
 fi
+git -C "$BUSYBOX_DIR" checkout --detach "$BUSYBOX_VERSION"
 
 # TODO: Make and install busybox
-make distclean
-make defconfig
-make ARCH=${ARCH} CROSS_COMPILE=${CROSS_COMPILE}
-make CONFIG_PREFIX=${OUTDIR}/rootfs ARCH=${ARCH} CROSS_COMPILE=${CROSS_COMPILE} install
-
-
-echo "Library dependencies"
-cd ${OUTDIR}/rootfs # go to the rootfs directory to check the dependencies of busybox binary
-${CROSS_COMPILE}readelf -a bin/busybox | grep "program interpreter"
-${CROSS_COMPILE}readelf -a bin/busybox | grep "Shared library"
+make -C "$BUSYBOX_DIR" distclean
+make -C "$BUSYBOX_DIR" ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE" defconfig
+make -C "$BUSYBOX_DIR" -j"$(nproc)" ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE"
+make -C "$BUSYBOX_DIR" CONFIG_PREFIX="$ROOTFS" ARCH="$ARCH" \
+	CROSS_COMPILE="$CROSS_COMPILE" install
 
 # TODO: Add library dependencies to rootfs
-echo "Add library dependencies to rootfs"
-SYSROOT=$(${CROSS_COMPILE}gcc --print-sysroot)
-cp ${SYSROOT}/lib/ld-linux-aarch64.so.1 ${OUTDIR}/rootfs/lib
-cp ${SYSROOT}/lib64/libm.so.6 ${OUTDIR}/rootfs/lib64
-cp ${SYSROOT}/lib64/libresolv.so.2 ${OUTDIR}/rootfs/lib64
-cp ${SYSROOT}/lib64/libc.so.6 ${OUTDIR}/rootfs/lib64
+SYSROOT=$("${CROSS_COMPILE}gcc" --print-sysroot)
+cp "$SYSROOT/lib/ld-linux-aarch64.so.1" "$ROOTFS/lib/"
+cp "$SYSROOT/lib64/libm.so.6" "$ROOTFS/lib64/"
+cp "$SYSROOT/lib64/libresolv.so.2" "$ROOTFS/lib64/"
+cp "$SYSROOT/lib64/libc.so.6" "$ROOTFS/lib64/"
 
-# TODO: Make device nodes
-echo "Make device nodes"
-cd ${OUTDIR}/rootfs
-sudo mknod -m 666 dev/null c 1 3
-sudo mknod -m 600 dev/console c 5 1
+sudo mknod -m 666 "$ROOTFS/dev/null" c 1 3
+sudo mknod -m 600 "$ROOTFS/dev/console" c 5 1
 
 # TODO: Clean and build the writer utility
-echo "Clean and build the writer utility"
-cd ${CURRENT_DIR} # go to the finder-app directory
-make clean
-make CROSS_COMPILE=${CROSS_COMPILE}
+make -C "$SCRIPT_DIR" clean
+make -C "$SCRIPT_DIR" CROSS_COMPILE="$CROSS_COMPILE"
 
 # TODO: Copy the finder related scripts and executables to the target /home directory
 # on the target rootfs
-echo "Copy the finder related scripts and executables to the target/home directory"
-cp ../build/writer $OUTDIR/rootfs/home
-cp finder.sh $OUTDIR/rootfs/home
-cp finder-test.sh $OUTDIR/rootfs/home
-cp autorun-qemu.sh $OUTDIR/rootfs/home
-cp -r ../conf $OUTDIR/rootfs/home
+cp "$SCRIPT_DIR/../build/writer" "$ROOTFS/home/"
+cp "$SCRIPT_DIR/finder.sh" "$SCRIPT_DIR/finder-test.sh" \
+	"$SCRIPT_DIR/autorun-qemu.sh" "$ROOTFS/home/"
+mkdir -p "$ROOTFS/home/conf"
+cp "$SCRIPT_DIR/../conf/username.txt" "$SCRIPT_DIR/../conf/assignment.txt" \
+	"$ROOTFS/home/conf/"
 
 # TODO: Chown the root directory
-echo "Chown the root directory"
-cd "$OUTDIR"
-sudo chown -R root:root rootfs
+sudo chown -R root:root "$ROOTFS"
 
 # TODO: Create initramfs.cpio.gz
-echo "Create initramfs.cpio.gz"
-cd ${OUTDIR}/rootfs
-find . | cpio -H newc -ov --owner root:root > ${OUTDIR}/initramfs.cpio
-gzip -f ${OUTDIR}/initramfs.cpio
+(cd "$ROOTFS" && find . -print0 | cpio --null -o -H newc --owner=0:0) \
+	| gzip -c > "$OUTDIR/initramfs.cpio.gz"
+
+echo "Built kernel and initramfs in $OUTDIR"

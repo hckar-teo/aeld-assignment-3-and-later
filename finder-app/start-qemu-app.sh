@@ -1,24 +1,21 @@
-# !/bin/bash
+#!/bin/bash
 # Script to open qemu terminal.
 # Author: Siddhant Jajoo.
 
 set -e
 
-OUTDIR=$1
+OUTDIR=${1:-/tmp/aeld}
 
-if [ -z "${OUTDIR}" ]; then
-    OUTDIR=/tmp/aeld
-    echo "No outdir specified, using ${OUTDIR}"
-fi
+OUTDIR=$(cd -- "$OUTDIR" && pwd)
 
-KERNEL_IMAGE=${OUTDIR}/Image
-INITRD_IMAGE=${OUTDIR}/initramfs.cpio.gz
+KERNEL_IMAGE="$OUTDIR/Image"
+INITRD_IMAGE="$OUTDIR/initramfs.cpio.gz"
 
-if [ ! -e ${KERNEL_IMAGE} ]; then
+if [ ! -e "$KERNEL_IMAGE" ]; then
     echo "Missing kernel image at ${KERNEL_IMAGE}"
     exit 1
 fi
-if [ ! -e ${INITRD_IMAGE} ]; then
+if [ ! -e "$INITRD_IMAGE" ]; then
     echo "Missing initrd image at ${INITRD_IMAGE}"
     exit 1
 fi
@@ -32,7 +29,7 @@ qemu-system-aarch64 \
         -cpu cortex-a53 \
         -nographic \
         -smp 1 \
-        -kernel ${KERNEL_IMAGE} \
-        -chardev stdio,id=char0,mux=on,logfile=${OUTDIR}/serial.log,signal=off \
+        -kernel "$KERNEL_IMAGE" \
+        -chardev stdio,id=char0,mux=on,logfile="$OUTDIR/serial.log",signal=off \
         -serial chardev:char0 -mon chardev=char0 \
-        -append "rdinit=/home/autorun-qemu.sh console=ttyAMA0" -initrd ${INITRD_IMAGE}
+        -append "rdinit=/home/autorun-qemu.sh console=ttyAMA0" -initrd "$INITRD_IMAGE"
