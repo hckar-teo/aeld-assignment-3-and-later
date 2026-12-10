@@ -49,7 +49,7 @@ echo "Writing ${NUMFILES} files containing string ${WRITESTR} to ${WRITEDIR}"
 rm -rf "${WRITEDIR}"
 
 # create $WRITEDIR if not assignment1
-assignment=$(cat "$SCRIPT_DIR/../conf/assignment.txt")
+assignment=$(cat "$SCRIPT_DIR/conf/assignment.txt")
 
 if [ $assignment != 'assignment1' ]
 then
@@ -66,9 +66,20 @@ then
 	fi
 fi
 
+if [ -x "$SCRIPT_DIR/../build/writer" ]
+then
+	WRITER="$SCRIPT_DIR/../build/writer"
+elif [ -x "$SCRIPT_DIR/writer" ]
+then
+	WRITER="$SCRIPT_DIR/writer"
+else
+	echo "writer utility not found" >&2
+	exit 1
+fi
+
 for i in $( seq 1 $NUMFILES)
 do
-	"$SCRIPT_DIR/../build/writer" -f "$WRITEDIR/${username}$i.txt" -t "$WRITESTR"
+	"$WRITER" -f "$WRITEDIR/${username}$i.txt" -t "$WRITESTR"
 done
 
 OUTPUTSTRING=$("$SCRIPT_DIR/finder.sh" "$WRITEDIR" "$WRITESTR")

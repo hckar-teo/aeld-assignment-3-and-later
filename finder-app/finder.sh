@@ -1,5 +1,4 @@
-
-#!/bin/bash
+#!/bin/sh
 
 # Check that both arguments were provided
 if [ $# -ne 2 ]; then
